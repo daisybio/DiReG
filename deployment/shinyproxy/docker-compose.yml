@@ -1,3 +1,6 @@
+# Format 2.4 keeps the file usable with docker-compose v1 (>= 1.21) as well as Compose v2
+version: "2.4"
+
 services:
   paperqa-service:
     image: paperqa-endpoint:V0

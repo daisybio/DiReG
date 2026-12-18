@@ -10,7 +10,7 @@ DiReG is an R/Shiny web app with two Python (FastAPI) helper services for litera
 
 ## Requirements
 
-- **Docker** with Compose v2 (Docker Desktop, OrbStack, or Docker Engine on Linux), with at least 8 GB of memory
+- **Docker** (Docker Desktop, OrbStack, or Docker Engine on Linux) with at least 8 GB of memory, and Docker Compose: either the plugin (`docker compose`) or the standalone `docker-compose` (1.21 or newer)
 - `git`, `curl`, `tar`
 - **Disk space:** about 25 GB, plus up to 20 GB for reference genomes (images ~7 GB, data ~8.5 GB)
 - **Time:** the downloads take minutes, but building the `direg` image takes 1–2 hours, mostly compiling R packages and MEME Suite.
@@ -44,7 +44,7 @@ The script can be re-run safely. It skips everything that is already done, resum
 | 5 | Builds the three Docker images (logs in `docker_build_logs/`) | `--skip-docker` |
 | 6 | Creates the login database and encryption keys in `app/login/` | `--skip-auth` |
 | 7 | ShinyProxy only: writes absolute paths into `application.yml` and creates the `direg-net` network | `--skip-config` |
-| 8 | Starts the containers with `docker compose up -d` and waits until the app responds | `--skip-start` |
+| 8 | Starts the containers with `docker compose up -d` (or `docker-compose`) and waits until the app responds | `--skip-start` |
 
 Further options: `--reset-auth` (recreate the login database), `--no-cache` (rebuild images from scratch), `--only-movefiles`, `--help`.
 A log of each run is written to `direg_setup.log`.
@@ -104,7 +104,7 @@ To add genomes later, run for example `./download_refGenomes.sh app/refGenome GR
 
 ```sh
 cd deployment/basic            # or deployment/shinyproxy
-docker compose up -d           # start
+docker compose up -d           # start  (docker-compose up -d with the standalone tool)
 docker compose down            # stop
 docker logs -f direg_service   # app logs
 ```
@@ -117,6 +117,7 @@ After pulling new code, re-run `./install_direg.sh`. It skips the downloads, reb
 - **The app crashes right after opening it:** run `docker logs direg_service`. Usually a data file is missing. Re-run the installer, which restores missing data.
 - **AI features fail with an authentication error:** no valid OpenAI key is set (see [OpenAI API key](#openai-api-key)).
 - **A download was interrupted or a checksum fails:** re-run the installer; downloads resume. On a checksum mismatch, delete the reported file in `zenodo_data/` first.
+- **Compose v2 warns that `version` is obsolete:** harmless. The compose files keep `version: "2.4"` so they also work with `docker-compose` v1.
 - **A port is already in use:** change the left-hand side of the `ports:` entry in `deployment/basic/docker-compose.yml`.
 - **The build fails:** see `docker_build_logs/<image>_build.log`.
 

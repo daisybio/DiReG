@@ -1,6 +1,6 @@
 #!/bin/sh
 # DiReG installer: downloads data, builds the Docker images, creates the login
-# database and starts the app with docker compose.
+# database and starts the app with Docker Compose.
 #
 # Run it from the root of a DiReG checkout (or anywhere: it then clones the
 # repository into ./DiReG). It is safe to re-run; finished steps are skipped.
@@ -148,7 +148,8 @@ die() {
 # portable in-place sed (GNU and BSD/macOS)
 sed_inplace() {
   expr="$1"; file="$2"
-  sed "$expr" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+  # write back with cat (not mv) so the file keeps its permissions
+  sed "$expr" "$file" > "$file.tmp" && cat "$file.tmp" > "$file" && rm -f "$file.tmp"
 }
 
 # move SOURCE into DEST_DIR unless DEST_DIR already contains it
@@ -193,7 +194,22 @@ for tool in docker curl tar; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required but not installed"
 done
 docker info >/dev/null 2>&1 || die "Cannot connect to the Docker daemon. Start Docker (Docker Desktop, OrbStack, ...) or check 'docker context ls'."
-docker compose version >/dev/null 2>&1 || die "Docker Compose v2 ('docker compose') is required"
+# Docker Compose: the v2 plugin ("docker compose") or the standalone
+# "docker-compose" (v2, or v1 >= 1.21 for compose file format 2.4)
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE="docker-compose"
+  compose_version=$(docker-compose version --short 2>/dev/null | sed 's/^v//')
+  compose_major=$(echo "$compose_version" | cut -d. -f1)
+  compose_minor=$(echo "$compose_version" | cut -d. -f2)
+  if [ "${compose_major:-0}" -lt 1 ] || { [ "${compose_major:-0}" -eq 1 ] && [ "${compose_minor:-0}" -lt 21 ]; }; then
+    die "docker-compose $compose_version is too old (1.21 or newer required). Install the Docker Compose plugin (package docker-compose-plugin)."
+  fi
+else
+  die "Docker Compose is required: install the Docker Compose plugin ('docker compose') or docker-compose"
+fi
+log_message "Using '$COMPOSE' ($($COMPOSE version --short 2>/dev/null))"
 
 # ---------------------------------------------------------------------------
 # Step 1: download Zenodo data (only the parts that are still missing)
@@ -365,8 +381,10 @@ fi
 if $RUN_START; then
   log_message "Step 8: starting DiReG (deployment/$DEPLOYMENT)"
   # both deployments use the same container names: stop the other one if it runs
-  (cd "deployment/$OTHER_DEPLOYMENT" && docker compose down) >> "$LOG_FILE" 2>&1 || true
-  (cd "deployment/$DEPLOYMENT" && docker compose up -d) >> "$LOG_FILE" 2>&1 || die "docker compose up failed"
+  # shellcheck disable=SC2086  # $COMPOSE is "docker compose" or "docker-compose"
+  (cd "deployment/$OTHER_DEPLOYMENT" && $COMPOSE down) >> "$LOG_FILE" 2>&1 || true
+  # shellcheck disable=SC2086
+  (cd "deployment/$DEPLOYMENT" && $COMPOSE up -d) >> "$LOG_FILE" 2>&1 || die "$COMPOSE up failed"
   log_message "Waiting for the app to respond..."
   i=0
   until curl -fs -o /dev/null "$URL"; do
@@ -375,7 +393,7 @@ if $RUN_START; then
     sleep 5
   done
   log_message "DiReG is running at $URL"
-  log_message "Stop it with: (cd deployment/$DEPLOYMENT && docker compose down)"
+  log_message "Stop it with: (cd deployment/$DEPLOYMENT && $COMPOSE down)"
 else
-  log_message "Step 8: skipped. Start manually with: (cd deployment/$DEPLOYMENT && docker compose up -d), then open $URL"
+  log_message "Step 8: skipped. Start manually with: (cd deployment/$DEPLOYMENT && $COMPOSE up -d), then open $URL"
 fi
