@@ -1,9 +1,13 @@
 # dockerfile
 
-FROM rocker/r-ver:4.2.1
+# The image is amd64-only (Shiny Server is only published as an amd64 .deb).
+# On ARM hosts (e.g. Apple Silicon) it runs under emulation.
+FROM --platform=linux/amd64 rocker/r-ver:4.2.1
 
 # Update apt-get and install system libraries
+# (ca-certificates is upgraded so newer roots, e.g. for meme-suite.org, are trusted)
 RUN apt-get update && apt-get install -y \
+    ca-certificates \
     sudo \
     gdebi-core \
     libcurl4-gnutls-dev \
@@ -68,6 +72,8 @@ ENV PATH="/opt/meme/bin:${PATH}"
 
 RUN R -e "install.packages('reshape2', repos='https://cloud.r-project.org')"
 RUN R -e "install.packages('markdown', repos='https://cloud.r-project.org')"
+# needed by setup_auth.R, which install_direg.sh runs inside this image
+RUN R -e "install.packages('optparse', repos='https://cloud.r-project.org')"
 
 
 # Step 5: Copy only the needed Shiny app code

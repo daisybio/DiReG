@@ -7,17 +7,19 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
-RUN pip install --upgrade pip
-RUN pip install \
-    fastapi \
-    uvicorn \
-    langchain \
-    langchain-openai \
-    langchain-chroma \
-    chromadb \
-    pydantic
-    
+# Install Python dependencies, resolved as they were when the Chroma DB was
+# built (May 2025). rag_pipeline_for_r.py uses the LangChain 0.3 API
+# (langchain.prompts, langchain.chains), which was removed in LangChain 1.x.
+RUN pip install --no-cache-dir uv \
+    && uv pip install --system --no-cache --exclude-newer 2025-05-18T00:00:00Z \
+       fastapi \
+       uvicorn \
+       "langchain>=0.3,<0.4" \
+       "langchain-openai>=0.3,<0.4" \
+       "langchain-chroma>=0.2,<0.3" \
+       chromadb \
+       pydantic
+
     
 # Copy the Chroma database directly into the container
 # This assumes the openai_chroma_db directory exists in the build context

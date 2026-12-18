@@ -18,3 +18,11 @@ services/RAG/chromadb_w_openaiembedding_semantic_chuncking
 services/paperqa/all_free_pdfs_index
 services/paperqa/free_reprogramming_pdfs
 .Rproj.user
+
+# created by install_direg.sh
+zenodo_data/
+docker_build_logs/
+direg_setup.log
+deployment/shinyproxy/application.yml.bak
+deployment/shinyproxy/container-logs/
+deployment/shinyproxy/.env

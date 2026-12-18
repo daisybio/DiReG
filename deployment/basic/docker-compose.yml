@@ -1,4 +1,3 @@
-version: '3'
 services:
   paperqa-service:
     image: paperqa-endpoint:V0  
@@ -14,6 +13,7 @@ services:
       
   shiny-service:
     image: direg:V0
+    platform: linux/amd64   # image is amd64-only; emulated on ARM hosts
     container_name: direg_service
     ports:
       - "3232:3232"
