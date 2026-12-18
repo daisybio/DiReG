@@ -70,10 +70,16 @@ RUN wget --no-verbose -O meme.tar.gz https://meme-suite.org/meme-software/5.5.7/
 
 ENV PATH="/opt/meme/bin:${PATH}"
 
-RUN R -e "install.packages('reshape2', repos='https://cloud.r-project.org')"
-RUN R -e "install.packages('markdown', repos='https://cloud.r-project.org')"
-# needed by setup_auth.R, which install_direg.sh runs inside this image
-RUN R -e "install.packages('optparse', repos='https://cloud.r-project.org')"
+# Packages not in renv.lock. They are installed from the image's default
+# repository (a dated package snapshot matching R 4.2), NOT from current CRAN:
+# current CRAN versions pull in newer dependencies that overwrite versions
+# pinned by renv (e.g. markdown upgraded xfun so that knitr, and with it every
+# shinyalert dialog, failed with "object 'attr' is not exported by xfun").
+# optparse is needed by setup_auth.R, which install_direg.sh runs in this image.
+RUN R -e "install.packages(c('reshape2', 'markdown', 'optparse'))"
+
+# Fail the build if the package set is inconsistent
+RUN R -e "for (p in c('knitr', 'markdown', 'rmarkdown', 'shinyalert', 'shinymanager', 'reshape2', 'optparse')) library(p, character.only = TRUE)"
 
 
 # Step 5: Copy only the needed Shiny app code
