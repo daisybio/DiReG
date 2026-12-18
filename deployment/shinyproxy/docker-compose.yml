@@ -1,4 +1,6 @@
-version: '3'
+# Format 2.4 keeps the file usable with docker-compose v1 (>= 1.21) as well as Compose v2
+version: "2.4"
+
 services:
   paperqa-service:
     image: paperqa-endpoint:V0
@@ -19,6 +21,7 @@ services:
   #persistent instance might not be necessary-> test if it reduces loading time      
   shiny-service:
     image: direg:V0
+    platform: linux/amd64   # image is amd64-only; emulated on ARM hosts
     user: root 
     container_name: direg_service
     networks:
@@ -29,10 +32,11 @@ services:
       - ../../app/refGenome:/srv/shiny-server/refGenome
       
   shinyproxy:
-    image: openanalytics/shinyproxy:3.1.0
+    image: openanalytics/shinyproxy:3.2.6
     container_name: shinyproxy
     group_add:
-      - "131"
+      # group owning /var/run/docker.sock (written to .env by install_direg.sh)
+      - "${DOCKER_GID:-131}"
     volumes:
       - ./application.yml:/opt/shinyproxy/application.yml
       - /var/run/docker.sock:/var/run/docker.sock

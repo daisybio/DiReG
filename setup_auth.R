@@ -15,23 +15,25 @@ library(shinymanager)
 library(bcrypt)
 library(optparse)
 
-# Parse command line arguments
+# Parse command line arguments; each option defaults to an environment variable
+# (DB_PASSPHRASE, REGULAR_USERNAME, ..., OPENAI_FALLBACK_KEY), which is how
+# install_direg.sh passes them without exposing them in the process list
 option_list <- list(
-  optparse::make_option(c("-p", "--passphrase"), type="character", default=NULL, 
+  optparse::make_option(c("-p", "--passphrase"), type="character", default=Sys.getenv("DB_PASSPHRASE"), 
                         help="Database passphrase", metavar="character"),
-  optparse::make_option(c("-r", "--regular_user"), type="character", default=NULL, 
+  optparse::make_option(c("-r", "--regular_user"), type="character", default=Sys.getenv("REGULAR_USERNAME"), 
                         help="Regular username", metavar="character"),
-  optparse::make_option(c("--regular_pwd"), type="character", default=NULL, 
+  optparse::make_option(c("--regular_pwd"), type="character", default=Sys.getenv("REGULAR_PASSWORD"), 
                         help="Regular user password", metavar="character"),
-  optparse::make_option(c("--regular_email"), type="character", default=NULL, 
+  optparse::make_option(c("--regular_email"), type="character", default=Sys.getenv("REGULAR_EMAIL"), 
                         help="Regular user email", metavar="character"),
-  optparse::make_option(c("-a", "--admin_user"), type="character", default=NULL, 
+  optparse::make_option(c("-a", "--admin_user"), type="character", default=Sys.getenv("ADMIN_USERNAME"), 
                         help="Admin username", metavar="character"),
-  optparse::make_option(c("--admin_pwd"), type="character", default=NULL, 
+  optparse::make_option(c("--admin_pwd"), type="character", default=Sys.getenv("ADMIN_PASSWORD"), 
                         help="Admin password", metavar="character"),
-  optparse::make_option(c("--admin_email"), type="character", default=NULL, 
+  optparse::make_option(c("--admin_email"), type="character", default=Sys.getenv("ADMIN_EMAIL"), 
                         help="Admin email", metavar="character"),
-  optparse::make_option(c("-k", "--api_key"), type="character", default="", 
+  optparse::make_option(c("-k", "--api_key"), type="character", default=Sys.getenv("OPENAI_FALLBACK_KEY"), 
                         help="OpenAI API fallback key", metavar="character")
 )
 
@@ -39,10 +41,10 @@ opt_parser <- optparse::OptionParser(option_list=option_list)
 opt <- optparse::parse_args(opt_parser)
 
 # Check for required arguments
-if (is.null(opt$passphrase) || is.null(opt$regular_user) || is.null(opt$regular_pwd) || 
-    is.null(opt$regular_email) || is.null(opt$admin_user) || is.null(opt$admin_pwd) ||
-    is.null(opt$admin_email)) {
-  stop("All required arguments must be provided. Use --help for more information.")
+required <- c("passphrase", "regular_user", "regular_pwd", "regular_email",
+              "admin_user", "admin_pwd", "admin_email")
+if (any(!nzchar(unlist(opt[required])))) {
+  stop("All required arguments must be provided (as options or environment variables). Use --help for more information.")
 }
 
 # Create credentials dataframe

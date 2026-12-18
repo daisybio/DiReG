@@ -1,45 +1,75 @@
 #!/bin/sh
+# Download and extract the DiReG data from Zenodo (record 15458798, ~8.4 GB).
+#
+# Usage: ./download_zenodo_data.sh [OUTPUT_DIR] [FILE ...]
+#   OUTPUT_DIR  where to extract (default: zenodo_data)
+#   FILE        subset of: chromadb paperqa_data direg_data (default: all)
+#
+# Files are downloaded one by one (Zenodo's "files-archive" bulk endpoint
+# returns HTTP 403), interrupted downloads are resumed, and every archive is
+# checked against its MD5 checksum before extraction.
 
-# Create a directory for the downloads
-OUTPUT_DIR="zenodo_data"
+set -eu
+
+RECORD=15458798
+OUTPUT_DIR="${1:-zenodo_data}"
+[ $# -gt 0 ] && shift
+FILES="${*:-chromadb paperqa_data direg_data}"
+
+# expected MD5 checksum per archive (from the Zenodo record)
+checksum() {
+  case "$1" in
+    chromadb)     echo 49dbfbec86b0559259b1df412f9e2592 ;;
+    paperqa_data) echo 286894e3796ff303ab45ca88ad5d8841 ;;
+    direg_data)   echo 90c1c329bdffa837b5134ed0ac3e2521 ;;
+    *) echo "Unknown file: $1 (expected chromadb, paperqa_data or direg_data)" >&2; exit 1 ;;
+  esac
+}
+
+md5_of() {
+  if command -v md5sum >/dev/null 2>&1; then md5sum "$1" | cut -d' ' -f1
+  else md5 -q "$1"; fi
+}
+
+command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
+
 mkdir -p "$OUTPUT_DIR"
-cd "$OUTPUT_DIR" || { echo "Failed to change to directory $OUTPUT_DIR"; exit 1; }
+cd "$OUTPUT_DIR"
+echo "Downloading Zenodo record $RECORD to: $(pwd)"
 
-echo "Downloading Zenodo data to: $OUTPUT_DIR"
+for name in $FILES; do
+  expected=$(checksum "$name")
+  archive="$name.tar.gz"
+  marker=".$name.extracted"
 
-# Download the files archive
-ZENODO_URL="https://zenodo.org/api/records/15458798/files-archive"
-echo "Downloading archive from $ZENODO_URL..."
-wget -q --show-progress --no-check-certificate "$ZENODO_URL" -O files_archive.zip
+  if [ -f "$marker" ]; then
+    echo "[$name] already extracted, skipping"
+    continue
+  fi
 
-# Check if download was successful
-if [ $? -ne 0 ]; then
-    echo "Failed to download the files archive"
+  echo "[$name] downloading..."
+  attempt=1
+  until curl -fL -C - --retry 10 --retry-delay 5 --retry-all-errors \
+          -o "$archive" "https://zenodo.org/api/records/$RECORD/files/$archive/content"; do
+    attempt=$((attempt + 1))
+    [ $attempt -gt 5 ] && { echo "[$name] download failed" >&2; exit 1; }
+    echo "[$name] download interrupted, resuming (attempt $attempt)..."
+    sleep 5
+  done
+
+  echo "[$name] verifying checksum..."
+  actual=$(md5_of "$archive")
+  if [ "$actual" != "$expected" ]; then
+    echo "[$name] checksum mismatch (got $actual, expected $expected)." >&2
+    echo "[$name] Delete $OUTPUT_DIR/$archive and run the script again." >&2
     exit 1
-fi
+  fi
 
-# Unzip the archive
-echo "Extracting files_archive.zip..."
-unzip -q files_archive.zip
-rm files_archive.zip
-
-# Find and extract all .tar.gz files
-echo "Extracting all .tar.gz files..."
-for tarfile in *.tar.gz; do
-    if [ -f "$tarfile" ]; then
-        echo "Extracting $tarfile..."
-        tar -xzf "$tarfile"
-        echo "Finished extracting $tarfile"
-        
-        # Delete the tar.gz file after extraction
-        echo "Deleting $tarfile to save space..."
-        rm "$tarfile"
-    fi
+  echo "[$name] extracting..."
+  tar -xzf "$archive"
+  rm "$archive"
+  touch "$marker"
+  echo "[$name] done"
 done
 
-echo "All archives have been downloaded and extracted."
-echo "Files are located in: $PWD"
-
-# List the extracted directories
-echo "Extracted directories:"
-ls -la
+echo "All requested Zenodo files are in: $(pwd)"

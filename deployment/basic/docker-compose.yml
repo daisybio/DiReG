@@ -1,4 +1,6 @@
-version: '3'
+# Format 2.4 keeps the file usable with docker-compose v1 (>= 1.21) as well as Compose v2
+version: "2.4"
+
 services:
   paperqa-service:
     image: paperqa-endpoint:V0  
@@ -14,6 +16,7 @@ services:
       
   shiny-service:
     image: direg:V0
+    platform: linux/amd64   # image is amd64-only; emulated on ARM hosts
     container_name: direg_service
     ports:
       - "3232:3232"

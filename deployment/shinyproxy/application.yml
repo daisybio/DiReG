@@ -26,7 +26,7 @@ logging:
   file:
     name: ./shinyproxy.log
 server:
-  useForwardHeaders: true
+  forward-headers-strategy: native
   servlet:
     context-path: /direg
 

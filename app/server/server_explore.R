@@ -141,8 +141,7 @@ observeEvent(input$explore_prompt_btn, {
       api_key = api_settings()$api_key,
       llm = "gpt-4o",
       summary_llm = "gpt-4o",
-      agent_llm = "gpt-4o",
-      api_key = "gpt-4o"
+      agent_llm = "gpt-4o"
     )
     
     #for debugging only

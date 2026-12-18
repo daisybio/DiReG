@@ -10,9 +10,12 @@ RUN apt-get update && apt-get install -y \
     libpoppler-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Upgrade pip and install required Python packages
-RUN pip install --upgrade pip
-RUN pip install fastapi uvicorn paper-qa pydantic
+# Resolve all Python dependencies as they were when the PaperQA index was built
+# (May 2025). Newer paper-qa / fhlmi / litellm releases are incompatible with
+# both paperqa_endpoint.py and the prebuilt index.
+RUN pip install --no-cache-dir uv \
+    && uv pip install --system --no-cache --exclude-newer 2025-05-18T00:00:00Z \
+       fastapi uvicorn "paper-qa==5.20.0" pydantic
 
 
 # Copy your FastAPI app code into the container

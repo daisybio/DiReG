@@ -1,0 +1,8 @@
+# Large data, genomes and secrets are bind-mounted at runtime, never baked into the image
+data
+refGenome
+login
+data_prep
+renv/library
+.Rproj.user
+.Rhistory

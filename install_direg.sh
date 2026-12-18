@@ -1,368 +1,399 @@
 #!/bin/sh
+# DiReG installer: downloads data, builds the Docker images, creates the login
+# database and starts the app with Docker Compose.
+#
+# Run it from the root of a DiReG checkout (or anywhere: it then clones the
+# repository into ./DiReG). It is safe to re-run; finished steps are skipped.
+#
+# Configuration: copy direg.env.example to direg.env and edit it (passwords,
+# OpenAI key, genomes, deployment). Variables set on the command line take
+# precedence over direg.env, e.g.  GENOMES="hg38 mm10" ./install_direg.sh
+# See ./install_direg.sh --help and README.md.
 
-# Set variables
-GITHUB_REPO="https://github.com/MichaelLauber/DiReG.git"  
-PROJECT_DIR="DiReG_App"
+set -u
+
+# ---------------------------------------------------------------------------
+# Configuration: command line environment > direg.env > defaults below
+# ---------------------------------------------------------------------------
+CONFIG_VARS="DIREG_REPO DB_PASSPHRASE REGULAR_USERNAME REGULAR_PASSWORD REGULAR_EMAIL
+ADMIN_USERNAME ADMIN_PASSWORD ADMIN_EMAIL OPENAI_FALLBACK_KEY GENOMES DEPLOYMENT"
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+ENV_FILE="${DIREG_ENV_FILE:-$SCRIPT_DIR/direg.env}"
+ENV_FILE_LOADED=false
+if [ -f "$ENV_FILE" ]; then
+  # remember variables already set in the environment, so they win over the file
+  for v in $CONFIG_VARS; do
+    eval "_preset_$v=\${$v+set}"
+    eval "_preval_$v=\${$v-}"
+  done
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  for v in $CONFIG_VARS; do
+    if [ "$(eval "echo \${_preset_$v}")" = set ]; then eval "$v=\$_preval_$v"; fi
+  done
+  ENV_FILE_LOADED=true
+fi
+
+DIREG_REPO="${DIREG_REPO:-https://github.com/daisybio/DiReG.git}"
+
+# Login database (shinymanager). Change these for anything but local testing.
+DB_PASSPHRASE="${DB_PASSPHRASE:-alphaCentaury}"
+REGULAR_USERNAME="${REGULAR_USERNAME:-dummyUser}"
+REGULAR_PASSWORD="${REGULAR_PASSWORD:-StrongPW!}"
+REGULAR_EMAIL="${REGULAR_EMAIL:-user@example.com}"
+ADMIN_USERNAME="${ADMIN_USERNAME:-dummyAdmin}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-StrongPWAdmin}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@example.com}"
+# OpenAI key used when a user has not entered their own key in the app.
+# The placeholder keeps the app working, but AI features will fail until a
+# real key is used.
+OPENAI_FALLBACK_KEY="${OPENAI_FALLBACK_KEY:-sk-YOUR_FALLBACK_KEY_HERE}"
+
+# Reference genomes for AME: "all" or a subset of
+# hg38 hg19 mm10 mm39 GRCh37 GRCh38 GRCm38 GRCm39
+GENOMES="${GENOMES:-all}"
+
+# basic: app on http://localhost:3232 | shinyproxy: http://localhost:8080/direg/
+DEPLOYMENT="${DEPLOYMENT:-basic}"
+
 LOG_FILE="direg_setup.log"
 
-# User configuration for authentication
-DB_PASSPHRASE="alphaCentaury"
-REGULAR_USERNAME="dummyUser"
-REGULAR_PASSWORD="StrongPW!"
-REGULAR_EMAIL="user@example.com"
-ADMIN_USERNAME="dummyAdmin"
-ADMIN_PASSWORD="StrongPWAdmin"
-ADMIN_EMAIL="admin@example.com"
-OPENAI_FALLBACK_KEY="sk-YOUR_FALLBACK_KEY_HERE"
-
-# Default: run all steps
-RUN_CLONE=true
+# ---------------------------------------------------------------------------
+# Command line options
+# ---------------------------------------------------------------------------
 RUN_REFGENOME=true
 RUN_ZENODO=true
 RUN_MOVEFILES=true
-RUN_AUTH=true
+RUN_COLLECTRI=true
 RUN_DOCKER=true
+RUN_AUTH=true
 RUN_CONFIG=true
 RUN_START=true
+RESET_AUTH=false
+NO_CACHE=""
 
-# Process command line arguments
+usage() {
+  cat <<EOF
+Usage: $0 [options]
+
+Steps (all run by default; finished steps are skipped automatically):
+  1. download Zenodo data          --skip-zenodo
+  2. move data into place          --skip-movefiles
+  3. download reference genomes    --skip-refgenome
+  4. create CollecTRI tables       --skip-collectri
+  5. build Docker images           --skip-docker
+  6. create login database         --skip-auth
+  7. deployment configuration      --skip-config
+  8. start the app                 --skip-start
+
+Other options:
+  --only-movefiles   only run step 2
+  --reset-auth       recreate the login database even if it exists
+  --no-cache         build Docker images without cache
+  --skip-clone       accepted for compatibility (cloning only happens when
+                     the script is not run from a DiReG checkout)
+  --help             show this help
+
+Configuration is read from direg.env (copy direg.env.example); variables
+set on the command line take precedence. DIREG_ENV_FILE=/path/to/file
+selects a different file.
+
+Variables (defaults in brackets):
+  OPENAI_FALLBACK_KEY  OpenAI key used when users have not entered their own
+  GENOMES              reference genomes to download [all], e.g. "hg38 mm10"
+  DEPLOYMENT           basic (port 3232) or shinyproxy (port 8080) [basic]
+  DB_PASSPHRASE, REGULAR_USERNAME, REGULAR_PASSWORD, REGULAR_EMAIL,
+  ADMIN_USERNAME, ADMIN_PASSWORD, ADMIN_EMAIL   login database settings
+EOF
+}
+
 while [ "$#" -gt 0 ]; do
-case "$1" in
---skip-clone) RUN_CLONE=false ;;
---skip-refgenome) RUN_REFGENOME=false ;;
---skip-zenodo) RUN_ZENODO=false ;;
---skip-movefiles) RUN_MOVEFILES=false ;;
---skip-auth) RUN_AUTH=false ;;
---skip-docker) RUN_DOCKER=false ;;
---skip-config) RUN_CONFIG=false ;;
---skip-start) RUN_START=false ;;
---only-movefiles) 
-RUN_CLONE=false
-RUN_REFGENOME=false
-RUN_ZENODO=false
-RUN_AUTH=false
-RUN_DOCKER=false
-RUN_CONFIG=false
-RUN_START=false
-RUN_MOVEFILES=true
-;;
---help)
-echo "Usage: $0 [options]"
-echo "Options:"
-echo "  --skip-clone       Skip repository cloning"
-echo "  --skip-refgenome   Skip reference genome download"
-echo "  --skip-zenodo      Skip Zenodo data download"
-echo "  --skip-movefiles   Skip moving Zenodo files"
-echo "  --skip-auth        Skip authentication setup"
-echo "  --skip-docker      Skip Docker image building"
-echo "  --skip-config      Skip configuration update"
-echo "  --skip-start       Skip starting the application"
-echo "  --only-movefiles   Only run the file movement step (useful for fixing Zenodo placement)"
-echo "  --help             Show this help message"
-exit 0
-;;
-*)
-echo "Unknown option: $1"
-echo "Use --help for available options"
-exit 1
-;;
-esac
-shift
+  case "$1" in
+    --skip-clone) ;;
+    --skip-refgenome) RUN_REFGENOME=false ;;
+    --skip-zenodo) RUN_ZENODO=false ;;
+    --skip-movefiles) RUN_MOVEFILES=false ;;
+    --skip-collectri) RUN_COLLECTRI=false ;;
+    --skip-docker) RUN_DOCKER=false ;;
+    --skip-auth) RUN_AUTH=false ;;
+    --skip-config) RUN_CONFIG=false ;;
+    --skip-start) RUN_START=false ;;
+    --only-movefiles)
+      RUN_REFGENOME=false; RUN_ZENODO=false; RUN_COLLECTRI=false; RUN_DOCKER=false
+      RUN_AUTH=false; RUN_CONFIG=false; RUN_START=false; RUN_MOVEFILES=true ;;
+    --reset-auth) RESET_AUTH=true ;;
+    --no-cache) NO_CACHE="--no-cache" ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "Unknown option: $1"; echo "Use --help for available options"; exit 1 ;;
+  esac
+  shift
 done
 
+case "$DEPLOYMENT" in
+  basic|shinyproxy) ;;
+  *) echo "DEPLOYMENT must be 'basic' or 'shinyproxy' (got '$DEPLOYMENT')"; exit 1 ;;
+esac
 
-# Initialize log file
-echo "DiReG Setup Log - $(date)" > $LOG_FILE
-
-log_message() {
-  echo "$(date +"%Y-%m-%d %H:%M:%S") - $1" | tee -a $LOG_FILE
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+log_message() { echo "$(date +"%Y-%m-%d %H:%M:%S") - $1" | tee -a "$LOG_FILE"; }
+die() {
+  echo "$(date +"%Y-%m-%d %H:%M:%S") - ERROR: $1" | tee -a "$LOG_FILE"
+  echo "Check $LOG_FILE for details."
+  exit 1
 }
 
-log_error() {
-  echo "$(date +"%Y-%m-%d %H:%M:%S") - ERROR: $1" | tee -a $LOG_FILE
+# portable in-place sed (GNU and BSD/macOS)
+sed_inplace() {
+  expr="$1"; file="$2"
+  # write back with cat (not mv) so the file keeps its permissions
+  sed "$expr" "$file" > "$file.tmp" && cat "$file.tmp" > "$file" && rm -f "$file.tmp"
 }
 
-handle_error() {
-  log_error "$1"
-  echo "Check $LOG_FILE for detailed error information."
-}
-
-# Main setup process
-log_message "Setting up the direg project..."
-
-
-
-
-# Step 1: Clone the repository
-if $RUN_CLONE; then
-log_message "Cloning the repository from GitHub..."
-git clone $GITHUB_REPO $PROJECT_DIR >> $LOG_FILE 2>&1 || { handle_error "Failed to clone repository"; exit 1; }
-cd $PROJECT_DIR || { handle_error "Failed to change to project directory"; exit 1; }
-else
-  log_message "Skipping repository clone (--skip-clone specified)"
-if [ "$(basename $(pwd))" != "$PROJECT_DIR"  ]; then
-log_message "Current working directory is not the project directory: $PROJECT_DIR"
-handle_error "Working directory is not the project directory"; exit 1;
-fi
-fi
-
-# Get absolute path of the current directory for volume mounting
-ABSOLUTE_PATH=$(pwd)
-log_message "Absolute path of project: $ABSOLUTE_PATH"
-
-# Step 2: Download reference genomes and place them in app/refGenome
-if $RUN_REFGENOME; then
-log_message "Downloading reference genomes..."
-mkdir -p app/refGenome || { handle_error "Failed to create app/refGenome directory"; exit 1; }
-chmod +x download_refGenomes.sh || { handle_error "Failed to make download_refGenomes.sh executable"; exit 1; }
-./download_refGenomes.sh app/refGenome >> $LOG_FILE 2>&1 || { handle_error "Reference genome download failed"; exit 1; }
-else
-  log_message "Skipping reference genome download (--skip-refgenome specified)"
-fi
-
-# Step 3: Download Zenodo data
-if $RUN_ZENODO; then
-log_message "Downloading Zenodo data..."
-chmod +x download_zenodo_data.sh || { handle_error "Failed to make download_zenodo_data.sh executable"; exit 1; }
-./download_zenodo_data.sh >> $LOG_FILE 2>&1 || { handle_error "Zenodo data download failed"; exit 1; }
-else
-  log_message "Skipping Zenodo data download (--skip-zenodo specified)"
-fi
-
-# Debug: Check zenodo_data structure and contents
-if $RUN_MOVEFILES; then
-log_message "Checking zenodo_data structure..."
-if [ -d "zenodo_data" ]; then
-log_message "zenodo_data directory exists"
-ls -la zenodo_data/ >> $LOG_FILE 2>&1
-
-# If there's a nested directory, try to fix
-if [ $(ls -1 zenodo_data/ | wc -l) -eq 1 ] && [ -d "zenodo_data/$(ls -1 zenodo_data/)" ]; then
-NESTED_DIR=$(ls -1 zenodo_data/)
-log_message "Found single nested directory: $NESTED_DIR, moving files up one level"
-mv zenodo_data/$NESTED_DIR/* zenodo_data/ >> $LOG_FILE 2>&1 || log_error "Failed to move nested files"
-rmdir zenodo_data/$NESTED_DIR >> $LOG_FILE 2>&1 || log_error "Failed to remove nested directory"
-fi
-else
-  log_error "zenodo_data directory does not exist after download"
-log_message "Searching for alternative zenodo data location..."
-find . -name "*zenodo*" -type d >> $LOG_FILE 2>&1
-if [ "$RUN_ZENODO" = "false" ]; then
-log_message "Note: You skipped the Zenodo download step but are trying to move files. Make sure data exists."
-fi
-fi
-
-# Step 4: Move the extracted Zenodo files to their correct locations
-log_message "Moving files to correct locations..."
-
-# Create necessary directories first
-mkdir -p services/paperqa/ || { handle_error "Failed to create services/paperqa directory"; exit 1; }
-mkdir -p services/RAG/ || { handle_error "Failed to create services/RAG directory"; exit 1; }
-mkdir -p app/data/ || { handle_error "Failed to create app/data directory"; exit 1; }
-
-# Move each source and verify success
-move_and_verify() {
-  SOURCE=$1
-  DEST=$2
-  DESC=$3
-  
-  log_message "Moving $DESC from $SOURCE to $DEST"
-  
-  # Check if source exists
-  if [ ! -e "$SOURCE" ]; then
-  log_error "$DESC source does not exist: $SOURCE"
-  log_message "Contents of parent directory:"
-  ls -la $(dirname "$SOURCE") >> $LOG_FILE 2>&1
-  return 1
-  fi
-  
-  # Check if destination directory exists
-  if [ ! -d "$(dirname "$DEST")" ]; then
-  log_error "Destination directory for $DESC does not exist: $(dirname "$DEST")"
-  mkdir -p "$(dirname "$DEST")" >> $LOG_FILE 2>&1 || { log_error "Failed to create destination directory"; return 1; }
-  fi
-  
-  # Perform the move
-  mv "$SOURCE" "$DEST" >> $LOG_FILE 2>&1
-  
-  # Verify move was successful
-  if [ $? -eq 0 ]; then
-  log_message "Successfully moved $DESC to $DEST"
-  return 0
+# move SOURCE into DEST_DIR unless DEST_DIR already contains it
+move_into() {
+  src="$1"; dest_dir="$2"
+  target="$dest_dir/$(basename "$src")"
+  if [ -e "$target" ]; then
+    log_message "  $target already present"
+  elif [ -e "$src" ]; then
+    mkdir -p "$dest_dir" || die "Failed to create $dest_dir"
+    mv "$src" "$dest_dir/" || die "Failed to move $src to $dest_dir"
+    log_message "  moved $(basename "$src") -> $dest_dir/"
   else
-    log_error "Failed to move $DESC to $DEST"
-  return 1
+    die "Expected $src (from the Zenodo download) but it does not exist"
   fi
 }
 
-# Move each file/directory and log results
-move_and_verify "zenodo_data/all_free_pdfs_index" "services/paperqa/" "all_free_pdfs_index"
-move_and_verify "zenodo_data/chromadb_w_openaiembedding_semantic_chuncking" "services/RAG/" "chromadb_w_openaiembedding_semantic_chuncking"
-move_and_verify "zenodo_data/free_reprogramming_pdfs" "services/paperqa/" "free_reprogramming_pdfs"
+# ---------------------------------------------------------------------------
+# Step 0: locate (or clone) the repository and check prerequisites
+# ---------------------------------------------------------------------------
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/app/dockerfile" ]; then
+  cd "$SCRIPT_DIR" || exit 1
+elif [ ! -f "app/dockerfile" ]; then
+  echo "Not inside a DiReG checkout, cloning $DIREG_REPO into ./DiReG"
+  git clone "$DIREG_REPO" DiReG || { echo "ERROR: git clone failed"; exit 1; }
+  cd DiReG || exit 1
+fi
+ABSOLUTE_PATH=$(pwd)
 
-# Check if data directory exists in zenodo_data
-if [ -d "zenodo_data/data" ]; then
-log_message "Found data directory in zenodo_data"
-# Note: We can't use wildcards directly with move_and_verify as it expects a single file
-log_message "Moving data files from zenodo_data/data to app/data/"
-cp -R zenodo_data/data/* app/data/ >> $LOG_FILE 2>&1 || log_error "Failed to copy data files"
-
-# Verify the files were copied
-if [ $(ls -A app/data/ | wc -l) -gt 0 ]; then
-log_message "Successfully copied files to app/data/"
-# Clean up source directory if copy was successful
-rm -rf zenodo_data/data >> $LOG_FILE 2>&1 || log_error "Failed to remove zenodo_data/data directory"
+echo "DiReG Setup Log - $(date)" > "$LOG_FILE"
+log_message "Setting up DiReG in $ABSOLUTE_PATH"
+if $ENV_FILE_LOADED; then
+  log_message "Configuration loaded from $ENV_FILE"
+  if [ -n "$(find "$ENV_FILE" -perm -004 2>/dev/null)" ]; then
+    log_message "WARNING: $ENV_FILE is readable by all users; run: chmod 600 $ENV_FILE"
+  fi
 else
-  log_error "No files were copied to app/data/"
+  log_message "No direg.env found, using defaults (see direg.env.example)"
 fi
+
+for tool in docker curl tar; do
+  command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required but not installed"
+done
+docker info >/dev/null 2>&1 || die "Cannot connect to the Docker daemon. Start Docker (Docker Desktop, OrbStack, ...) or check 'docker context ls'."
+# Docker Compose: the v2 plugin ("docker compose") or the standalone
+# "docker-compose" (v2, or v1 >= 1.21 for compose file format 2.4)
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE="docker-compose"
+  compose_version=$(docker-compose version --short 2>/dev/null | sed 's/^v//')
+  compose_major=$(echo "$compose_version" | cut -d. -f1)
+  compose_minor=$(echo "$compose_version" | cut -d. -f2)
+  if [ "${compose_major:-0}" -lt 1 ] || { [ "${compose_major:-0}" -eq 1 ] && [ "${compose_minor:-0}" -lt 21 ]; }; then
+    die "docker-compose $compose_version is too old (1.21 or newer required). Install the Docker Compose plugin (package docker-compose-plugin)."
+  fi
 else
-  log_error "data directory not found in zenodo_data"
-log_message "Contents of zenodo_data:"
-ls -la zenodo_data/ >> $LOG_FILE 2>&1
-
-# Try to find any data files and move them directly
-log_message "Searching for data files in zenodo_data..."
-if [ $(find zenodo_data -type f | wc -l) -gt 0 ]; then
-log_message "Found files in zenodo_data, moving directly to app/data/"
-cp -R zenodo_data/* app/data/ >> $LOG_FILE 2>&1 || log_error "Failed to copy data files"
+  die "Docker Compose is required: install the Docker Compose plugin ('docker compose') or docker-compose"
 fi
-fi
+log_message "Using '$COMPOSE' ($($COMPOSE version --short 2>/dev/null))"
 
-# Clean up zenodo_data if it exists and is empty
-if [ -d "zenodo_data" ]; then
-if [ $(ls -1A zenodo_data/ | wc -l) -eq 0 ]; then
-log_message "Removing empty zenodo_data directory"
-rmdir zenodo_data >> $LOG_FILE 2>&1 || log_error "Failed to remove zenodo_data directory"
+# ---------------------------------------------------------------------------
+# Step 1: download Zenodo data (only the parts that are still missing)
+# ---------------------------------------------------------------------------
+if $RUN_ZENODO; then
+  NEEDED=""
+  [ -d services/RAG/chromadb_w_openaiembedding_semantic_chuncking ] || NEEDED="$NEEDED chromadb"
+  [ -d services/paperqa/all_free_pdfs_index ] || NEEDED="$NEEDED paperqa_data"
+  [ -f app/data/gtexTPM.rds ] || NEEDED="$NEEDED direg_data"
+  if [ -z "$NEEDED" ]; then
+    log_message "Step 1: Zenodo data already in place, skipping download"
+  else
+    log_message "Step 1: downloading Zenodo data:$NEEDED (up to ~8.4 GB)"
+    # shellcheck disable=SC2086
+    sh ./download_zenodo_data.sh zenodo_data $NEEDED || die "Zenodo download failed (re-run to resume)"
+  fi
 else
-  log_message "zenodo_data directory is not empty after moves, contents:"
-ls -la zenodo_data/ >> $LOG_FILE 2>&1
-fi
+  log_message "Step 1: skipped (--skip-zenodo)"
 fi
 
-# Create an empty login folder as a placeholder
-log_message "Creating empty login folder as a place holder"
-mkdir -p app/login/ || { handle_error "Failed to create app/login directory"; exit 1; }
+# ---------------------------------------------------------------------------
+# Step 2: move the extracted data to where the images/containers expect it
+# ---------------------------------------------------------------------------
+if $RUN_MOVEFILES; then
+  log_message "Step 2: moving data into place"
+  mkdir -p app/data app/login app/refGenome
+  if [ -d zenodo_data ]; then
+    [ -e zenodo_data/chromadb_w_openaiembedding_semantic_chuncking ] && \
+      move_into zenodo_data/chromadb_w_openaiembedding_semantic_chuncking services/RAG
+    [ -e zenodo_data/all_free_pdfs_index ] && move_into zenodo_data/all_free_pdfs_index services/paperqa
+    [ -e zenodo_data/free_reprogramming_pdfs ] && move_into zenodo_data/free_reprogramming_pdfs services/paperqa
+    if [ -d zenodo_data/data ]; then
+      cp -R zenodo_data/data/. app/data/ || die "Failed to copy zenodo_data/data to app/data"
+      rm -rf zenodo_data/data
+      log_message "  copied data files -> app/data/"
+    fi
+    # only hidden marker files left? then clean up
+    leftover=false
+    for f in zenodo_data/*; do [ -e "$f" ] && leftover=true; done
+    if ! $leftover; then
+      rm -rf zenodo_data
+    else
+      log_message "  zenodo_data/ is not empty after moving; please check its contents"
+    fi
+  fi
+  [ -d services/RAG/chromadb_w_openaiembedding_semantic_chuncking ] || die "services/RAG/chromadb_w_openaiembedding_semantic_chuncking is missing"
+  [ -d services/paperqa/all_free_pdfs_index ] || die "services/paperqa/all_free_pdfs_index is missing"
+  [ -f app/data/gtexTPM.rds ] || die "app/data is incomplete (gtexTPM.rds missing)"
 else
-  log_message "Skipping file movement steps (--skip-movefiles specified)"
+  log_message "Step 2: skipped"
 fi
 
-# Step 5: Create login folder and setup authentication files
-if $RUN_AUTH; then
-log_message "Setting up authentication system..."
-
-
-cp setup_auth.R app/login/ || { handle_error "Failed to copy setup_auth.R"; exit 1; }
-
-log_message "Creating authentication database and encryption keys..."
-docker run --rm -v "$ABSOLUTE_PATH:$ABSOLUTE_PATH" -w "$ABSOLUTE_PATH/app/login" \
---entrypoint bash r-base:latest -c "
-      # Install system dependencies
-      apt-get update -qq && \
-      apt-get install -y --no-install-recommends libssl-dev libsodium-dev && \
-      
-      # Install R packages
-      R -e \"install.packages(c('DBI', 'RSQLite', 'sodium', 'openssl', 'shinymanager', 'bcrypt', 'optparse'), repos='https://cloud.r-project.org')\" && \
-      
-      # Run the script with parameters
-      Rscript setup_auth.R \
-    --passphrase=\"$DB_PASSPHRASE\" \
-    --regular_user=\"$REGULAR_USERNAME\" \
-    --regular_pwd=\"$REGULAR_PASSWORD\" \
-    --regular_email=\"$REGULAR_EMAIL\" \
-    --admin_user=\"$ADMIN_USERNAME\" \
-    --admin_pwd=\"$ADMIN_PASSWORD\" \
-    --admin_email=\"$ADMIN_EMAIL\" \
-    --api_key=\"$OPENAI_FALLBACK_KEY\"
-    " >> $LOG_FILE 2>&1 || { handle_error "Authentication setup failed"; exit 1; }
+# ---------------------------------------------------------------------------
+# Step 3: reference genomes for AME
+# ---------------------------------------------------------------------------
+if $RUN_REFGENOME; then
+  [ "$GENOMES" = "all" ] && GENOME_ARGS="" || GENOME_ARGS="$GENOMES"
+  log_message "Step 3: reference genomes (${GENOMES}); existing genomes are skipped"
+  # shellcheck disable=SC2086
+  sh ./download_refGenomes.sh app/refGenome $GENOME_ARGS || die "Reference genome download failed (re-run to resume)"
 else
-  log_message "Skipping authentication setup (--skip-auth specified)"
+  log_message "Step 3: skipped (--skip-refgenome)"
 fi
 
-# Step 6: Build Docker images
+# ---------------------------------------------------------------------------
+# Step 4: CollecTRI tables (app/data/ct_hs.tsv, ct_mm.tsv; not on Zenodo)
+# ---------------------------------------------------------------------------
+if $RUN_COLLECTRI; then
+  if [ -s app/data/ct_hs.tsv ] && [ -s app/data/ct_mm.tsv ]; then
+    log_message "Step 4: CollecTRI tables already exist, skipping"
+  else
+    log_message "Step 4: creating CollecTRI tables from OmniPath"
+    docker run --rm \
+      -v "$ABSOLUTE_PATH/app/data_prep:/scripts:ro" \
+      -v "$ABSOLUTE_PATH/app/data:/out" \
+      python:3.11-slim python /scripts/collectri_from_omnipath_web.py /out >> "$LOG_FILE" 2>&1 \
+      || die "Creating the CollecTRI tables failed"
+  fi
+else
+  log_message "Step 4: skipped (--skip-collectri)"
+fi
+
+# ---------------------------------------------------------------------------
+# Step 5: build Docker images
+# ---------------------------------------------------------------------------
+build_image() {
+  tag="$1"; dir="$2"; dockerfile="$3"; logname="$4"
+  log_message "  building $tag (log: docker_build_logs/$logname)"
+  # shellcheck disable=SC2086
+  docker build $NO_CACHE -f "$dir/$dockerfile" -t "$tag" "$dir" \
+    > "docker_build_logs/$logname" 2>&1 \
+    || die "Failed to build $tag. See docker_build_logs/$logname"
+}
+
 if $RUN_DOCKER; then
-log_message "Building Docker images..."
-
-# Create a directory for Docker build logs
-mkdir -p docker_build_logs
-
-# Build paperqa-endpoint image
-log_message "Building paperqa-endpoint:V0..."
-cd services/paperqa || { handle_error "Failed to change to paperqa directory"; exit 1; }
-# Save complete Docker output to dedicated log file
-docker build --no-cache -t paperqa-endpoint:V0 . > $ABSOLUTE_PATH/docker_build_logs/paperqa_build.log 2>&1
-if [ $? -ne 0 ]; then
-log_error "Failed to build paperqa-endpoint image. See docker_build_logs/paperqa_build.log for details"
-exit 1
-fi
-log_message "paperqa-endpoint:V0 build completed successfully. Full log saved to docker_build_logs/paperqa_build.log"
-cd ../../
-  
-  # Build rag_repro image
-  log_message "Building rag_repro:V0..."
-cd services/RAG || { handle_error "Failed to change to RAG directory"; exit 1; }
-# Save complete Docker output to dedicated log file
-docker build --no-cache -t rag_repro:V0 . > $ABSOLUTE_PATH/docker_build_logs/rag_build.log 2>&1
-if [ $? -ne 0 ]; then
-log_error "Failed to build rag_repro image. See docker_build_logs/rag_build.log for details"
-exit 1
-fi
-log_message "rag_repro:V0 build completed successfully. Full log saved to docker_build_logs/rag_build.log"
-cd ../../
-  
-  # Build direg image
-  log_message "Building direg:V0..."
-cd app || { handle_error "Failed to change to app directory"; exit 1; }
-# Save complete Docker output to dedicated log file
-docker build --no-cache -f dockerfile -t direg:V0 . > $ABSOLUTE_PATH/docker_build_logs/direg_build.log 2>&1
-if [ $? -ne 0 ]; then
-log_error "Failed to build direg image. See docker_build_logs/direg_build.log for details"
-exit 1
-fi
-log_message "direg:V0 build completed successfully. Full log saved to docker_build_logs/direg_build.log"
-cd ../
-  
-  log_message "All Docker build logs have been saved to the docker_build_logs directory"
+  log_message "Step 5: building Docker images (the direg image can take 1-2 h, longer on ARM)"
+  mkdir -p docker_build_logs
+  build_image paperqa-endpoint:V0 services/paperqa Dockerfile paperqa_build.log
+  build_image rag_repro:V0 services/RAG Dockerfile rag_build.log
+  build_image direg:V0 app dockerfile direg_build.log
 else
-  log_message "Skipping Docker image building (--skip-docker specified)"
+  log_message "Step 5: skipped (--skip-docker)"
 fi
 
-# Step 7: Update configuration and create Docker network
-if $RUN_CONFIG; then
-log_message "Updating ShinyProxy configuration with absolute paths..."
-# Make a backup of the original file
-cp deployment/shinyproxy/application.yml deployment/shinyproxy/application.yml.bak || { handle_error "Failed to backup application.yml"; exit 1; }
-
-# Use sed to replace relative paths with absolute paths in application.yml
-sed -i "s|\"../../app/login:/srv/shiny-server/login\"|\"$ABSOLUTE_PATH/app/login:/srv/shiny-server/login\"|g" deployment/shinyproxy/application.yml
-sed -i "s|\"../../app/data:/srv/shiny-server/data\"|\"$ABSOLUTE_PATH/app/data:/srv/shiny-server/data\"|g" deployment/shinyproxy/application.yml
-sed -i "s|\"../../app/refGenome:/srv/shiny-server/refGenome\"|\"$ABSOLUTE_PATH/app/refGenome:/srv/shiny-server/refGenome\"|g" deployment/shinyproxy/application.yml
-
-# Changing permissions of application.yml
-chmod 644 deployment/shinyproxy/application.yml || { handle_error "Failed to change permissions of application.yml"; exit 1; }
-
-# Create Docker network
-log_message "Creating Docker network direg-net..."
-docker network create direg-net >> $LOG_FILE 2>&1 || log_error "Failed to create docker network (it might already exist)"
+# ---------------------------------------------------------------------------
+# Step 6: login database and encryption keys (runs inside the direg image)
+# ---------------------------------------------------------------------------
+if $RUN_AUTH; then
+  if [ -f app/login/database.sqlite ] && ! $RESET_AUTH; then
+    log_message "Step 6: app/login/database.sqlite exists, keeping it (use --reset-auth to recreate)"
+  else
+    log_message "Step 6: creating login database in app/login"
+    docker image inspect direg:V0 >/dev/null 2>&1 || die "Image direg:V0 not found; run without --skip-docker first"
+    mkdir -p app/login
+    cp setup_auth.R app/login/ || die "Failed to copy setup_auth.R"
+    rm -f app/login/database.sqlite
+    # credentials are passed as environment variables (not command line
+    # arguments), so they do not show up in the host's process list
+    export DB_PASSPHRASE REGULAR_USERNAME REGULAR_PASSWORD REGULAR_EMAIL \
+      ADMIN_USERNAME ADMIN_PASSWORD ADMIN_EMAIL OPENAI_FALLBACK_KEY
+    docker run --rm --platform linux/amd64 \
+      -v "$ABSOLUTE_PATH/app/login:/login" -w /login \
+      -e DB_PASSPHRASE -e REGULAR_USERNAME -e REGULAR_PASSWORD -e REGULAR_EMAIL \
+      -e ADMIN_USERNAME -e ADMIN_PASSWORD -e ADMIN_EMAIL -e OPENAI_FALLBACK_KEY \
+      direg:V0 Rscript setup_auth.R >> "$LOG_FILE" 2>&1 \
+      || die "Authentication setup failed"
+    [ -f app/login/database.sqlite ] || die "Authentication setup did not create app/login/database.sqlite"
+  fi
 else
-  log_message "Skipping configuration update and network creation (--skip-config specified)"
+  log_message "Step 6: skipped (--skip-auth)"
 fi
 
-log_message "Setup complete! Project structure is ready and Docker images are built."
-log_message "Docker images created:"
-log_message "  - paperqa-endpoint:V0"
-log_message "  - rag_repro:V0"
-log_message "  - direg:V0"
-log_message "Docker network created: direg-net"
-log_message "Absolute paths have been set in application.yml"
+# ---------------------------------------------------------------------------
+# Step 7: deployment configuration
+# ---------------------------------------------------------------------------
+if ! $RUN_CONFIG; then
+  log_message "Step 7: skipped (--skip-config)"
+elif [ "$DEPLOYMENT" = "shinyproxy" ]; then
+  log_message "Step 7: configuring ShinyProxy (absolute paths in application.yml, network direg-net)"
+  YML=deployment/shinyproxy/application.yml
+  [ -f "$YML.bak" ] || cp "$YML" "$YML.bak"
+  for d in login data refGenome; do
+    sed_inplace "s|\"../../app/$d:/srv/shiny-server/$d\"|\"$ABSOLUTE_PATH/app/$d:/srv/shiny-server/$d\"|g" "$YML"
+  done
+  # ShinyProxy needs access to the Docker socket: find the group that owns it
+  # (as seen from inside a container) and pass it to compose via .env
+  DOCKER_GID=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+    python:3.11-slim stat -c %g /var/run/docker.sock 2>/dev/null) \
+    || die "Could not determine the group id of /var/run/docker.sock"
+  echo "DOCKER_GID=$DOCKER_GID" > deployment/shinyproxy/.env
+  log_message "  docker socket group id: $DOCKER_GID (written to deployment/shinyproxy/.env)"
+  docker network inspect direg-net >/dev/null 2>&1 || docker network create direg-net >> "$LOG_FILE" 2>&1 \
+    || die "Failed to create Docker network direg-net"
+else
+  log_message "Step 7: nothing to configure for DEPLOYMENT=$DEPLOYMENT"
+fi
 
-# Step 8: Starting the application
+# ---------------------------------------------------------------------------
+# Step 8: start
+# ---------------------------------------------------------------------------
+if [ "$DEPLOYMENT" = "shinyproxy" ]; then
+  URL="http://localhost:8080/direg/"
+  OTHER_DEPLOYMENT=basic
+else
+  URL="http://localhost:3232"
+  OTHER_DEPLOYMENT=shinyproxy
+fi
+
 if $RUN_START; then
-log_message "Starting the application"
-log_message "App can be accessed at IP:8080/direg/"
-cd deployment/shinyproxy/ || { handle_error "Failed to change to shinyproxy directory"; exit 1; }
-docker compose up >> $LOG_FILE 2>&1
+  log_message "Step 8: starting DiReG (deployment/$DEPLOYMENT)"
+  # both deployments use the same container names: stop the other one if it runs
+  # shellcheck disable=SC2086  # $COMPOSE is "docker compose" or "docker-compose"
+  (cd "deployment/$OTHER_DEPLOYMENT" && $COMPOSE down) >> "$LOG_FILE" 2>&1 || true
+  # shellcheck disable=SC2086
+  (cd "deployment/$DEPLOYMENT" && $COMPOSE up -d) >> "$LOG_FILE" 2>&1 || die "$COMPOSE up failed"
+  log_message "Waiting for the app to respond..."
+  i=0
+  until curl -fs -o /dev/null "$URL"; do
+    i=$((i + 1))
+    [ $i -ge 60 ] && { log_message "App did not respond within 5 minutes; check 'docker logs direg_service'"; break; }
+    sleep 5
+  done
+  log_message "DiReG is running at $URL"
+  log_message "Stop it with: (cd deployment/$DEPLOYMENT && $COMPOSE down)"
 else
-  log_message "Skipping application startup (--skip-start specified)"
-log_message "To start the application manually, run: cd deployment/shinyproxy/ && docker compose up"
-log_message "App can be accessed at IP:8080/direg/"
+  log_message "Step 8: skipped. Start manually with: (cd deployment/$DEPLOYMENT && $COMPOSE up -d), then open $URL"
 fi
