@@ -26,3 +26,4 @@ direg_setup.log
 deployment/shinyproxy/application.yml.bak
 deployment/shinyproxy/container-logs/
 deployment/shinyproxy/.env
+direg.env

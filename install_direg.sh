@@ -5,15 +5,36 @@
 # Run it from the root of a DiReG checkout (or anywhere: it then clones the
 # repository into ./DiReG). It is safe to re-run; finished steps are skipped.
 #
-# Configuration is done with environment variables, e.g.
-#   OPENAI_FALLBACK_KEY=sk-... GENOMES="hg38 mm10" ./install_direg.sh
+# Configuration: copy direg.env.example to direg.env and edit it (passwords,
+# OpenAI key, genomes, deployment). Variables set on the command line take
+# precedence over direg.env, e.g.  GENOMES="hg38 mm10" ./install_direg.sh
 # See ./install_direg.sh --help and README.md.
 
 set -u
 
 # ---------------------------------------------------------------------------
-# Configuration (override via environment variables)
+# Configuration: command line environment > direg.env > defaults below
 # ---------------------------------------------------------------------------
+CONFIG_VARS="DIREG_REPO DB_PASSPHRASE REGULAR_USERNAME REGULAR_PASSWORD REGULAR_EMAIL
+ADMIN_USERNAME ADMIN_PASSWORD ADMIN_EMAIL OPENAI_FALLBACK_KEY GENOMES DEPLOYMENT"
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+ENV_FILE="${DIREG_ENV_FILE:-$SCRIPT_DIR/direg.env}"
+ENV_FILE_LOADED=false
+if [ -f "$ENV_FILE" ]; then
+  # remember variables already set in the environment, so they win over the file
+  for v in $CONFIG_VARS; do
+    eval "_preset_$v=\${$v+set}"
+    eval "_preval_$v=\${$v-}"
+  done
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  for v in $CONFIG_VARS; do
+    if [ "$(eval "echo \${_preset_$v}")" = set ]; then eval "$v=\$_preval_$v"; fi
+  done
+  ENV_FILE_LOADED=true
+fi
+
 DIREG_REPO="${DIREG_REPO:-https://github.com/daisybio/DiReG.git}"
 
 # Login database (shinymanager). Change these for anything but local testing.
@@ -74,7 +95,11 @@ Other options:
                      the script is not run from a DiReG checkout)
   --help             show this help
 
-Environment variables (defaults in brackets):
+Configuration is read from direg.env (copy direg.env.example); variables
+set on the command line take precedence. DIREG_ENV_FILE=/path/to/file
+selects a different file.
+
+Variables (defaults in brackets):
   OPENAI_FALLBACK_KEY  OpenAI key used when users have not entered their own
   GENOMES              reference genomes to download [all], e.g. "hg38 mm10"
   DEPLOYMENT           basic (port 3232) or shinyproxy (port 8080) [basic]
@@ -144,7 +169,6 @@ move_into() {
 # ---------------------------------------------------------------------------
 # Step 0: locate (or clone) the repository and check prerequisites
 # ---------------------------------------------------------------------------
-SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/app/dockerfile" ]; then
   cd "$SCRIPT_DIR" || exit 1
 elif [ ! -f "app/dockerfile" ]; then
@@ -156,6 +180,14 @@ ABSOLUTE_PATH=$(pwd)
 
 echo "DiReG Setup Log - $(date)" > "$LOG_FILE"
 log_message "Setting up DiReG in $ABSOLUTE_PATH"
+if $ENV_FILE_LOADED; then
+  log_message "Configuration loaded from $ENV_FILE"
+  if [ -n "$(find "$ENV_FILE" -perm -004 2>/dev/null)" ]; then
+    log_message "WARNING: $ENV_FILE is readable by all users; run: chmod 600 $ENV_FILE"
+  fi
+else
+  log_message "No direg.env found, using defaults (see direg.env.example)"
+fi
 
 for tool in docker curl tar; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required but not installed"
@@ -278,17 +310,15 @@ if $RUN_AUTH; then
     mkdir -p app/login
     cp setup_auth.R app/login/ || die "Failed to copy setup_auth.R"
     rm -f app/login/database.sqlite
+    # credentials are passed as environment variables (not command line
+    # arguments), so they do not show up in the host's process list
+    export DB_PASSPHRASE REGULAR_USERNAME REGULAR_PASSWORD REGULAR_EMAIL \
+      ADMIN_USERNAME ADMIN_PASSWORD ADMIN_EMAIL OPENAI_FALLBACK_KEY
     docker run --rm --platform linux/amd64 \
       -v "$ABSOLUTE_PATH/app/login:/login" -w /login \
-      direg:V0 Rscript setup_auth.R \
-        --passphrase="$DB_PASSPHRASE" \
-        --regular_user="$REGULAR_USERNAME" \
-        --regular_pwd="$REGULAR_PASSWORD" \
-        --regular_email="$REGULAR_EMAIL" \
-        --admin_user="$ADMIN_USERNAME" \
-        --admin_pwd="$ADMIN_PASSWORD" \
-        --admin_email="$ADMIN_EMAIL" \
-        --api_key="$OPENAI_FALLBACK_KEY" >> "$LOG_FILE" 2>&1 \
+      -e DB_PASSPHRASE -e REGULAR_USERNAME -e REGULAR_PASSWORD -e REGULAR_EMAIL \
+      -e ADMIN_USERNAME -e ADMIN_PASSWORD -e ADMIN_EMAIL -e OPENAI_FALLBACK_KEY \
+      direg:V0 Rscript setup_auth.R >> "$LOG_FILE" 2>&1 \
       || die "Authentication setup failed"
     [ -f app/login/database.sqlite ] || die "Authentication setup did not create app/login/database.sqlite"
   fi

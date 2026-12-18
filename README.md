@@ -22,10 +22,14 @@ DiReG is an R/Shiny web app with two Python (FastAPI) helper services for litera
 ```sh
 git clone https://github.com/daisybio/DiReG
 cd DiReG
-OPENAI_FALLBACK_KEY=sk-... GENOMES="hg38 mm10" ./install_direg.sh
+cp direg.env.example direg.env
+chmod 600 direg.env
+nano direg.env          # set passwords, optional OpenAI key, genomes
+./install_direg.sh
 ```
 
-When the script finishes, open **http://localhost:3232** and log in. The default accounts are `dummyUser` / `StrongPW!` and `dummyAdmin` / `StrongPWAdmin` (see [Configuration](#configuration) to change them).
+When the script finishes, open **http://localhost:3232** and log in with the accounts from `direg.env`.
+Without a `direg.env` the installer uses the defaults from [Configuration](#configuration). Those are fine for a quick local test.
 
 The script can be re-run safely. It skips everything that is already done, resumes interrupted downloads and uses the Docker build cache, so a failed run can simply be repeated.
 
@@ -54,7 +58,10 @@ The two download scripts also work on their own:
 
 ## Configuration
 
-Set these as environment variables when running `install_direg.sh`:
+The installer reads its settings from `direg.env` in the repository root. It is ignored by git, and [`direg.env.example`](direg.env.example) is the template.
+The file is read by the shell, so put values containing special characters (`$`, `!`, quotes, spaces) in single quotes.
+Variables set on the command line take precedence over the file, e.g. `GENOMES="hg38" ./install_direg.sh`.
+To use a file in another location, set `DIREG_ENV_FILE=/path/to/file`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -65,9 +72,18 @@ Set these as environment variables when running `install_direg.sh`:
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_EMAIL` | `dummyAdmin`, `StrongPWAdmin`, `admin@example.com` | Admin login account |
 | `DB_PASSPHRASE` | `alphaCentaury` | Passphrase that encrypts the login database |
 
-The defaults are fine for a local test. **Change all credentials before making the app reachable by others.**
-To change them later, run `./install_direg.sh --reset-auth --skip-zenodo --skip-refgenome --skip-docker` with the new values, then `docker restart direg_service`.
-Never commit the files in `app/login/`.
+**Change all credentials before making the app reachable by others**, because the defaults are public.
+Keep `direg.env` readable only by you (`chmod 600`); the installer warns if other users can read it.
+The installer passes the credentials to the login setup as environment variables, so they don't show up in the process list.
+
+To change credentials or the OpenAI key later, edit `direg.env` and run:
+
+```sh
+./install_direg.sh --reset-auth --skip-zenodo --skip-refgenome --skip-docker
+docker restart direg_service
+```
+
+Passwords are stored as bcrypt hashes in `app/login/database.sqlite`. Never commit `direg.env` or the files in `app/login/`.
 
 ## OpenAI API key
 
@@ -76,7 +92,7 @@ These features call the OpenAI API and need a valid key:
 - the literature Q&A (PaperQA and RAG). Their prebuilt indexes use OpenAI embeddings, so another provider cannot simply be swapped in.
 - the AI-assisted interpretation features in the app
 
-Users can enter their own key in the app. Otherwise the fallback key from `OPENAI_FALLBACK_KEY` is used. With the placeholder key the app runs normally, but these features return an authentication error.
+Users can enter their own key in the app. Otherwise the fallback key from `OPENAI_FALLBACK_KEY` in `direg.env` is used. With the placeholder key the app runs normally, but these features return an authentication error.
 
 ## Reference genomes
 
